@@ -72,7 +72,6 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .cross-mark { font-size: clamp(50px, 8vw, 120px); color: #fbbf24; margin-bottom: 20px; }
 .video-screen { width: 100%; height: 100%; background: #000; display: grid; place-items: center; }
 .main-video { width: 100%; height: 100%; object-fit: contain; background: #000; }
-.video-title { position: absolute; left: 28px; bottom: 28px; display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-radius: 999px; background: #0009; backdrop-filter: blur(10px); font-size: 22px; color: #e2e8f0; }
 .bible-screen { background: radial-gradient(circle at top left, #334155, #020617 46%, #000); align-items: flex-start; text-align: left; }
 .reference { font-size: clamp(30px, 4vw, 62px); color: #fbbf24; font-weight: 900; margin-bottom: 32px; }
 .scripture-text { font-size: clamp(42px, 5.7vw, 92px); line-height: 1.13; font-weight: 450; max-width: 1500px; letter-spacing: 0; }
@@ -1237,6 +1236,22 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .plan-sermon-thumb.current em { background: #2563eb; color: #fff; }
 .plan-sermon-thumb.next { border-color: #f59e0b; background: #fef3c7; }
 .plan-sermon-thumb.next em { background: #f59e0b; color: #422006; }
+.plan-bible-controls { display: grid; gap: 10px; width: 100%; margin-top: 12px; padding: 12px; border: 1px solid #bfdbfe; border-radius: 16px; background: #f8fbff; }
+.plan-bible-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.plan-bible-translations { display: flex; flex-wrap: wrap; gap: 7px; }
+.plan-bible-translation { display: flex; align-items: center; gap: 7px; min-width: 150px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 12px; background: #fff; cursor: pointer; }
+.plan-bible-translation.enabled { border-color: #60a5fa; background: #eff6ff; }
+.plan-bible-translation input { width: 18px; height: 18px; accent-color: #2563eb; }
+.plan-bible-translation span, .plan-bible-translation strong, .plan-bible-translation small { display: block; }
+.plan-bible-translation small { margin-top: 2px; color: #64748b; font-size: 10px; }
+.plan-bible-texts { display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
+.plan-bible-quote { padding: 10px 12px; border-left: 4px solid #3b82f6; border-radius: 8px; background: #fff; }
+.plan-bible-quote.disabled { opacity: .48; border-left-color: #94a3b8; }
+.plan-bible-quote > strong { color: #2563eb; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.plan-bible-quote p { margin: 5px 0 0; color: #1e293b; white-space: pre-wrap; line-height: 1.45; }
+.plan-bible-size { display: grid; grid-template-columns: auto 40px minmax(120px, 1fr) 40px 52px; gap: 8px; align-items: center; }
+.plan-bible-size input { width: 100%; accent-color: #2563eb; }
+.plan-bible-size > span { color: #1d4ed8; font-weight: 950; text-align: right; }
 .sermons-layout { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 14px; align-items: start; }
 .sermon-slide-list, .sermon-library { display: grid; gap: 10px; margin-top: 16px; }
 .empty-slides { padding: 28px; border: 2px dashed #cbd5e1; border-radius: 18px; text-align: center; }
@@ -1276,4 +1291,6 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   .sermon-image-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .plan-preview { width: 100%; height: 150px; flex-basis: auto; }
   .plan-sermon-thumb { flex-basis: 118px; width: 118px; }
+  .plan-bible-size { grid-template-columns: auto 40px minmax(80px, 1fr) 40px; }
+  .plan-bible-size > span { grid-column: 1 / -1; text-align: center; }
 }

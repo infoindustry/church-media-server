@@ -1195,7 +1195,13 @@ function stateFromPlanItem(item, store) {
     };
   }
 
-  if (item.type === 'bible') return { mode: 'bible', payload: { ...payload, fromPlanItemId: item.id } };
+  if (item.type === 'bible') {
+    const enabledIds = Array.isArray(payload.selectedTranslations) ? payload.selectedTranslations : [];
+    const blocks = Array.isArray(payload.blocks) && enabledIds.length
+      ? payload.blocks.filter(block => enabledIds.includes(block.translationId))
+      : payload.blocks;
+    return { mode: 'bible', payload: { ...payload, blocks, fromPlanItemId: item.id } };
+  }
   if (item.type === 'translation_qr') return { mode: 'translation_qr', payload: { ...payload, fromPlanItemId: item.id } };
   if (item.type === 'translation_caption') return { mode: 'translation_caption', payload: { ...payload, fromPlanItemId: item.id } };
   if (item.type === 'announcement') return { mode: 'announcement', payload: { ...payload, fromPlanItemId: item.id } };
@@ -2688,7 +2694,13 @@ app.get('/api/service-plan', (req, res) => {
       const firstLines = track?.lyricsParagraphs?.[0]?.lines || track?.lyricsSlides?.[0]?.lines;
       if (firstLines?.length) preview = { kind: 'text', text: firstLines.join(' ') };
     }
-    if (item.type === 'bible') preview = { kind: 'text', text: payload.reference || payload.text || '' };
+    if (item.type === 'bible') {
+      const enabledIds = Array.isArray(payload.selectedTranslations) ? payload.selectedTranslations : [];
+      const visibleBlocks = Array.isArray(payload.blocks)
+        ? payload.blocks.filter(block => !enabledIds.length || enabledIds.includes(block.translationId))
+        : [];
+      preview = { kind: 'text', text: visibleBlocks[0]?.text || payload.text || payload.reference || '' };
+    }
     if (item.type === 'announcement') preview = { kind: 'text', text: payload.body || payload.title || '' };
     return preview || resolvedPayload !== payload ? { ...item, payload: resolvedPayload, ...(preview ? { preview } : {}) } : item;
   });
@@ -2710,6 +2722,53 @@ app.post('/api/service-plan/items/:id/show', (req, res) => {
   const result = showPlanIndex(index);
   if (result.error) return res.status(result.status || 400).json({ error: result.error });
   res.json(result);
+});
+
+app.patch('/api/service-plan/items/:id/bible', (req, res) => {
+  const store = readStore();
+  const index = store.servicePlan.findIndex(item => item.id === req.params.id);
+  if (index === -1) return res.status(404).json({ error: 'Plan item not found' });
+  const item = store.servicePlan[index];
+  if (item.type !== 'bible') return res.status(400).json({ error: 'Plan item is not Scripture' });
+
+  const payload = { ...(item.payload || {}) };
+  let blocks = Array.isArray(payload.blocks) ? payload.blocks : [];
+  if (!blocks.length) {
+    blocks = [
+      payload.text ? {
+        translationId: payload.language || 'primary',
+        language: payload.language || '',
+        shortName: payload.translation || payload.language || 'Основной',
+        text: payload.text
+      } : null,
+      payload.secondaryText ? {
+        translationId: payload.secondaryLanguage || 'secondary',
+        language: payload.secondaryLanguage || '',
+        shortName: payload.secondaryLanguage || 'Второй язык',
+        text: payload.secondaryText
+      } : null
+    ].filter(Boolean);
+    if (blocks.length) payload.blocks = blocks;
+  }
+  if (Array.isArray(req.body?.selectedTranslations) && blocks.length) {
+    const availableIds = new Set(blocks.map(block => block?.translationId).filter(Boolean));
+    const selectedTranslations = [...new Set(req.body.selectedTranslations.filter(id => availableIds.has(id)))];
+    if (!selectedTranslations.length) return res.status(400).json({ error: 'Нужно оставить включенным хотя бы один язык.' });
+    payload.selectedTranslations = selectedTranslations;
+  }
+  if (req.body?.fontScale !== undefined) payload.fontScale = normalizeFontScale(req.body.fontScale);
+  if (req.body?.scriptureWeight !== undefined) payload.scriptureWeight = normalizeScriptureWeight(req.body.scriptureWeight);
+
+  const updatedItem = { ...item, payload };
+  store.servicePlan[index] = updatedItem;
+  const isLive = store.screenState?.mode === 'bible' && store.screenState?.payload?.fromPlanItemId === item.id;
+  if (isLive) {
+    const nextState = stateFromPlanItem(updatedItem, store);
+    store.screenState = { ...nextState, updatedBy: 'service-plan', updatedAt: now() };
+  }
+  writeStore(store);
+  if (isLive) broadcast({ type: 'state', state: store.screenState });
+  res.json({ item: updatedItem, servicePlan: store.servicePlan, activePlanIndex: store.activePlanIndex, live: isLive });
 });
 
 app.delete('/api/service-plan/items/:id', (req, res) => {

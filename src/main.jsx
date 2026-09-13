@@ -726,6 +726,14 @@ function ServicePlanPanel({ plan, state, refreshPlan, action }) {
     });
     await refreshPlan();
   }
+  async function updateBibleItem(item, patch) {
+    await api(`/api/service-plan/items/${item.id}/bible`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    await refreshPlan();
+  }
   return (
     <section className="grid two">
       <div className="card">
@@ -784,6 +792,13 @@ function ServicePlanPanel({ plan, state, refreshPlan, action }) {
                     onShowSlide={slideIndex => action(`Слайд ${slideIndex + 1} показан`, () => showSermonSlide(item, slideIndex))}
                   />
                 )}
+                {item.type === 'bible' && (
+                  <PlanBibleControls
+                    item={item}
+                    live={state?.mode === 'bible' && state?.payload?.fromPlanItemId === item.id}
+                    onUpdate={patch => updateBibleItem(item, patch)}
+                  />
+                )}
               </div>
               <div className="song-actions wrap-actions">
                 <button className="primary" onClick={() => action('Пункт показан', () => api(`/api/service-plan/items/${item.id}/show`, { method: 'POST' }))}><Monitor size={17} /> На ТВ</button>
@@ -796,6 +811,99 @@ function ServicePlanPanel({ plan, state, refreshPlan, action }) {
         </div>
       </div>
     </section>
+  );
+}
+
+function PlanBibleControls({ item, live, onUpdate }) {
+  const payload = item.payload || {};
+  const blocks = Array.isArray(payload.blocks) && payload.blocks.length
+    ? payload.blocks.filter(block => block?.text)
+    : [
+        payload.text ? { translationId: payload.language || 'primary', shortName: payload.translation || payload.language, text: payload.text } : null,
+        payload.secondaryText ? { translationId: payload.secondaryLanguage || 'secondary', shortName: payload.secondaryLanguage, text: payload.secondaryText } : null
+      ].filter(Boolean);
+  const availableIds = blocks.map((block, index) => block.translationId || `translation-${index}`);
+  const selected = Array.isArray(payload.selectedTranslations) && payload.selectedTranslations.length
+    ? payload.selectedTranslations.filter(id => availableIds.includes(id))
+    : availableIds;
+  const [fontScale, setFontScale] = useState(clampFontScale(payload.fontScale ?? 1));
+
+  useEffect(() => {
+    setFontScale(clampFontScale(payload.fontScale ?? 1));
+  }, [payload.fontScale]);
+
+  async function toggleLanguage(id) {
+    const next = selected.includes(id) ? selected.filter(value => value !== id) : [...selected, id];
+    if (!next.length) return alert('Нужно оставить включенным хотя бы один язык.');
+    try {
+      await onUpdate({ selectedTranslations: next });
+    } catch (error) {
+      alert(error.message);
+    }
+  }
+
+  async function saveFontScale(value = fontScale) {
+    const next = clampFontScale(value);
+    setFontScale(next);
+    try {
+      await onUpdate({ fontScale: next });
+    } catch (error) {
+      alert(error.message);
+    }
+  }
+
+  return (
+    <div className="plan-bible-controls">
+      <div className="plan-bible-heading">
+        <strong>Текст цитаты</strong>
+        {live && <span className="badge ok">изменения сразу на ТВ</span>}
+      </div>
+      <div className="plan-bible-translations">
+        {blocks.map((block, index) => {
+          const id = block.translationId || `translation-${index}`;
+          const enabled = selected.includes(id);
+          const translationName = block.shortName || block.name || id;
+          const languageName = block.language ? getLanguageLabel(block.language) : '';
+          return (
+            <label key={id} className={cx('plan-bible-translation', enabled && 'enabled')}>
+              <input type="checkbox" checked={enabled} onChange={() => toggleLanguage(id)} />
+              <span>
+                <strong>{languageName}{languageName && translationName ? ' · ' : ''}{translationName}</strong>
+                <small>{enabled ? 'язык включен' : 'язык выключен'}</small>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <div className="plan-bible-texts">
+        {blocks.map((block, index) => {
+          const id = block.translationId || `translation-${index}`;
+          return (
+            <div key={id} className={cx('plan-bible-quote', !selected.includes(id) && 'disabled')}>
+              <strong>{block.shortName || block.name || block.language || id}</strong>
+              <p>{block.text}</p>
+            </div>
+          );
+        })}
+      </div>
+      <div className="plan-bible-size">
+        <strong>Размер текста</strong>
+        <button type="button" className="icon-btn" onClick={() => saveFontScale(fontScale - 0.1)}>A−</button>
+        <input
+          type="range"
+          min="0.5"
+          max="2.5"
+          step="0.05"
+          value={fontScale}
+          onChange={event => setFontScale(clampFontScale(event.target.value))}
+          onMouseUp={event => saveFontScale(event.currentTarget.value)}
+          onTouchEnd={event => saveFontScale(event.currentTarget.value)}
+          onBlur={event => saveFontScale(event.currentTarget.value)}
+        />
+        <button type="button" className="icon-btn" onClick={() => saveFontScale(fontScale + 0.1)}>A+</button>
+        <span>{Math.round(fontScale * 100)}%</span>
+      </div>
+    </div>
   );
 }
 
@@ -3439,7 +3547,6 @@ function SongVideo({ payload, mediaRef }) {
   return (
     <section className="video-screen">
       <video key={payload.mediaUrl} ref={mediaRef} src={payload.mediaUrl} controls={false} autoPlay playsInline className="main-video" />
-      <div className="video-title"><Music size={24} /> {payload.title}</div>
     </section>
   );
 }
