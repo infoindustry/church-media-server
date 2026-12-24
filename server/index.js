@@ -265,6 +265,24 @@ function normalizeFontScale(value) {
   return Math.min(FONT_SCALE_MAX, Math.max(FONT_SCALE_MIN, Math.round(num * 100) / 100));
 }
 
+// Projector fit: the picture is scaled/shifted in percent of the screen so that
+// projectors which cut the edges (overscan) still show everything.
+function clampPercent(value, min, max, fallback) {
+  const num = Number(value ?? NaN);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num * 2) / 2));
+}
+
+function getDisplaySettings(store) {
+  const display = store.settings?.display || {};
+  return {
+    showTitles: display.showTitles === true,
+    scale: clampPercent(display.scale, 70, 100, 100),
+    offsetX: clampPercent(display.offsetX, -15, 15, 0),
+    offsetY: clampPercent(display.offsetY, -15, 15, 0)
+  };
+}
+
 function getBibleSettings(store) {
   return {
     ...defaultStore.settings.bible,
@@ -1290,6 +1308,7 @@ app.get('/api/screen/stream', (req, res) => {
   clients.add(res);
   sendSse(res, { type: 'state', state: readStore().screenState });
   sendSse(res, { type: 'audio-status', status: screenAudioStatus });
+  sendSse(res, { type: 'display', display: getDisplaySettings(readStore()) });
   const ping = setInterval(() => sendSse(res, { type: 'ping', time: now() }), 25000);
   req.on('close', () => {
     clearInterval(ping);
@@ -1369,6 +1388,20 @@ app.put('/api/settings/bible', (req, res) => {
   };
   writeStore(store);
   res.json(store.settings.bible);
+});
+
+app.get('/api/settings/display', (req, res) => {
+  res.json(getDisplaySettings(readStore()));
+});
+
+app.put('/api/settings/display', (req, res) => {
+  const store = readStore();
+  const settings = store.settings || {};
+  const display = getDisplaySettings({ settings: { display: { ...getDisplaySettings(store), ...(req.body || {}) } } });
+  store.settings = { ...settings, display };
+  writeStore(store);
+  broadcast({ type: 'display', display });
+  res.json(display);
 });
 
 app.post('/api/welcome/show', (req, res) => {

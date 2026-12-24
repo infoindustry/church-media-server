@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
   Monitor, Music, BookOpen, QrCode, Megaphone, Moon, Play, Pause,
   Square, RotateCcw, Search, Upload, Wifi, AlertTriangle, CheckCircle2,
   Video, Radio, Home, Trash2, ClipboardList, SkipForward, SkipBack,
   ListPlus, ArrowUp, ArrowDown, Plus, ExternalLink, Image, Images, Headphones, Volume2,
-  GraduationCap, Clapperboard, Globe2, UsersRound, Star, Lock, Unlock, Folder, Download
+  GraduationCap, Clapperboard, Globe2, UsersRound, Star, Lock, Unlock, Folder, Download,
+  X, ZoomIn, ZoomOut, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import './styles.css';
 import { supportedLanguages, getLanguageLabel } from './translationLanguages';
@@ -24,6 +26,8 @@ async function api(path, options = {}) {
 function postJson(body) {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
+
+const DEFAULT_DISPLAY = { showTitles: false, scale: 100, offsetX: 0, offsetY: 0 };
 
 function cx(...classes) {
   return classes.filter(Boolean).join(' ');
@@ -234,6 +238,7 @@ function AdminApp() {
   const [settings, setSettings] = useState(null);
   const [plan, setPlan] = useState({ servicePlan: [], activePlanIndex: -1 });
   const [notice, setNotice] = useState('');
+  const [display, setDisplay] = useState(DEFAULT_DISPLAY);
 
   async function refreshState() {
     setState(await api('/api/screen/state'));
@@ -281,6 +286,7 @@ function AdminApp() {
         const data = JSON.parse(event.data);
         if (data.type === 'state') setState(data.state);
         if (data.type === 'audio-status') setAudioStatus(data.status);
+        if (data.type === 'display') setDisplay(data.display);
       } catch {}
     };
     return () => es.close();
@@ -372,6 +378,7 @@ function AdminApp() {
             </div>
             <span>{audioStatus?.updatedAt ? new Date(audioStatus.updatedAt).toLocaleTimeString() : '—'}</span>
           </div>
+          {state?.mode === 'sermon' && <LiveSermonPreview state={state} plan={plan} action={action} />}
           {liveLyrics && (
             <div className="live-lyrics-control">
               <div className="live-lyrics-head">
@@ -440,7 +447,7 @@ function AdminApp() {
           ))}
         </nav>
 
-        {tab === 'live' && <LivePanel state={state} plan={plan} action={action} />}
+        {tab === 'live' && <LivePanel state={state} plan={plan} action={action} display={display} />}
         {tab === 'welcome' && <WelcomePanel action={action} refreshSettings={refreshSettings} />}
         {tab === 'plan' && <ServicePlanPanel plan={plan} state={state} refreshPlan={refreshPlan} action={action} />}
         {tab === 'songs' && <SongsPanel action={action} refreshPlan={refreshPlan} />}
@@ -591,7 +598,7 @@ function WelcomePanel({ action, refreshSettings }) {
   );
 }
 
-function LivePanel({ state, plan, action }) {
+function LivePanel({ state, plan, action, display }) {
   const current = plan.servicePlan?.[plan.activePlanIndex];
   const next = plan.servicePlan?.[plan.activePlanIndex + 1];
   const p = state?.payload || {};
@@ -631,7 +638,221 @@ function LivePanel({ state, plan, action }) {
           {state?.mode === 'bible' && <p className="hint">Для длинной главы используй кнопки “Стихи вперед/назад” или “Следующий/Назад”. JSON больше не выводится на главной.</p>}
         </div>
       </div>
+      <DisplaySettingsCard display={display} />
     </section>
+  );
+}
+
+function DisplaySettingsCard({ display }) {
+  const [draft, setDraft] = useState(display);
+  const timer = useRef(null);
+  const pending = useRef({});
+
+  // Follow changes made on another phone, but never fight the slider being dragged.
+  useEffect(() => { if (!timer.current) setDraft(display); }, [display]);
+
+  async function save() {
+    timer.current = null;
+    const patch = pending.current;
+    pending.current = {};
+    try {
+      await api('/api/settings/display', { ...postJson(patch), method: 'PUT' });
+    } catch (error) {
+      setDraft(display);
+      alert(error.message);
+    }
+  }
+
+  function change(patch) {
+    setDraft(current => ({ ...current, ...patch }));
+    pending.current = { ...pending.current, ...patch };
+    if (!timer.current) timer.current = setTimeout(save, 150);
+  }
+
+  const sliders = [
+    ['scale', 'Размер картинки', 70, 100],
+    ['offsetY', 'Сдвиг: вверх − / вниз +', -15, 15],
+    ['offsetX', 'Сдвиг: влево − / вправо +', -15, 15]
+  ];
+
+  return (
+    <div className="card display-card">
+      <h2>Подгонка под проектор</h2>
+      <p>Если проектор обрезает края, уменьши картинку, пока всё не поместится. Меняется на ТВ сразу и запоминается.</p>
+      {sliders.map(([key, label, min, max]) => (
+        <div className="display-slider" key={key}>
+          <div className="display-slider-head"><strong>{label}</strong><span>{draft[key]}%</span></div>
+          <div className="font-scale-row">
+            <button type="button" className="icon-btn" disabled={draft[key] <= min} onClick={() => change({ [key]: draft[key] - 1 })} aria-label={`${label}: меньше`}>−</button>
+            <input type="range" min={min} max={max} step="1" value={draft[key]} onChange={e => change({ [key]: Number(e.target.value) })} aria-label={label} />
+            <button type="button" className="icon-btn" disabled={draft[key] >= max} onClick={() => change({ [key]: draft[key] + 1 })} aria-label={`${label}: больше`}>+</button>
+          </div>
+        </div>
+      ))}
+      <label className="display-toggle">
+        <input type="checkbox" checked={draft.showTitles} onChange={e => change({ showTitles: e.target.checked })} />
+        <span>Показывать название файла поверх картинок</span>
+      </label>
+      <button type="button" className="display-reset" onClick={() => change({ scale: 100, offsetX: 0, offsetY: 0 })}><RotateCcw size={16} /> Сбросить размер и сдвиг</button>
+    </div>
+  );
+}
+
+function LiveSermonPreview({ state, plan, action }) {
+  const [viewerIndex, setViewerIndex] = useState(null);
+  const images = state.payload?.images || [];
+  if (!images.length) return null;
+  const index = clampNumber(state.payload?.slideIndex, 0, images.length - 1, 0);
+  const next = images[index + 1];
+  const fromPlan = state.payload?.fromPlanItemId;
+  const planIndex = fromPlan ? (plan.servicePlan || []).findIndex(item => item.id === fromPlan) : -1;
+  const nextPlanItem = planIndex >= 0 ? plan.servicePlan[planIndex + 1] : null;
+
+  return (
+    <div className="live-sermon">
+      <div className="live-sermon-grid">
+        <button type="button" className="live-sermon-slide current" onClick={() => setViewerIndex(index)}>
+          <strong>Сейчас · {index + 1} / {images.length}</strong>
+          <img src={images[index].mediaUrl} alt={`Сейчас: слайд ${index + 1}`} />
+        </button>
+        {next ? (
+          <button type="button" className="live-sermon-slide next" onClick={() => setViewerIndex(index + 1)}>
+            <strong>Дальше · {index + 2}</strong>
+            <img src={next.mediaUrl} alt={`Дальше: слайд ${index + 2}`} />
+          </button>
+        ) : (
+          <div className="live-sermon-slide">
+            <strong>Дальше</strong>
+            <p>Это последний слайд.{nextPlanItem ? ` Следующий пункт: ${nextPlanItem.title}` : ''}</p>
+          </div>
+        )}
+      </div>
+      <p className="hint">Нажми на слайд, чтобы увеличить. На ТВ ничего не изменится.</p>
+      {viewerIndex !== null && (
+        <SlideViewer
+          images={images}
+          startIndex={viewerIndex}
+          liveIndex={index}
+          onShow={slideIndex => action(`Слайд ${slideIndex + 1} показан`, () => api('/api/sermon/set', postJson({ slideIndex })))}
+          onClose={() => setViewerIndex(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Full-screen slide preview for the operator. Browsing here never touches the TV;
+// only the "Показать на ТВ" button does.
+function SlideViewer({ images, startIndex, liveIndex, onShow, onClose }) {
+  const [index, setIndex] = useState(startIndex);
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const stageRef = useRef(null);
+  const pointers = useRef(new Map());
+  const swipe = useRef(null);
+  const safeIndex = clampNumber(index, 0, images.length - 1, 0);
+  const current = images[safeIndex];
+
+  function go(step) {
+    setIndex(clampNumber(safeIndex + step, 0, images.length - 1, 0));
+    setView({ scale: 1, x: 0, y: 0 });
+  }
+
+  // Zoom around a point given relative to the stage centre, keeping it under the fingers.
+  function zoomAt(getScale, px = 0, py = 0, dx = 0, dy = 0) {
+    const box = stageRef.current.getBoundingClientRect();
+    setView(old => {
+      const scale = Math.min(5, Math.max(1, getScale(old.scale)));
+      const ratio = scale / old.scale;
+      const maxX = box.width * (scale - 1) / 2;
+      const maxY = box.height * (scale - 1) / 2;
+      return {
+        scale,
+        x: Math.min(maxX, Math.max(-maxX, px - (px - old.x) * ratio + dx)),
+        y: Math.min(maxY, Math.max(-maxY, py - (py - old.y) * ratio + dy))
+      };
+    });
+  }
+
+  useEffect(() => {
+    function onKey(event) {
+      if (event.key === 'Escape') onClose();
+      if (event.key === 'ArrowLeft') go(-1);
+      if (event.key === 'ArrowRight') go(1);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = previous; };
+  }, []);
+
+  function onPointerDown(event) {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    swipe.current = pointers.current.size === 1 && view.scale === 1 ? { x: event.clientX, y: event.clientY } : null;
+  }
+
+  function onPointerMove(event) {
+    const before = pointers.current.get(event.pointerId);
+    if (!before) return;
+    const after = { x: event.clientX, y: event.clientY };
+    const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
+    pointers.current.set(event.pointerId, after);
+    const dx = after.x - before.x;
+    const dy = after.y - before.y;
+    if (!other) {
+      if (view.scale > 1) zoomAt(scale => scale, 0, 0, dx, dy);
+      return;
+    }
+    const box = stageRef.current.getBoundingClientRect();
+    const factor = Math.hypot(after.x - other.x, after.y - other.y) / Math.max(1, Math.hypot(before.x - other.x, before.y - other.y));
+    const midX = (before.x + other.x) / 2 - box.left - box.width / 2;
+    const midY = (before.y + other.y) / 2 - box.top - box.height / 2;
+    zoomAt(scale => scale * factor, midX, midY, dx / 2, dy / 2);
+  }
+
+  function onPointerEnd(event) {
+    pointers.current.delete(event.pointerId);
+    const start = swipe.current;
+    swipe.current = null;
+    if (!start || event.type === 'pointercancel') return;
+    const dx = event.clientX - start.x;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(event.clientY - start.y)) go(dx < 0 ? 1 : -1);
+  }
+
+  return createPortal(
+    <div className="slide-viewer" role="dialog" aria-modal="true" aria-label="Просмотр слайдов">
+      <div className="slide-viewer-bar">
+        <strong>Слайд {safeIndex + 1} / {images.length}{safeIndex === liveIndex ? ' · сейчас на ТВ' : safeIndex === liveIndex + 1 && liveIndex >= 0 ? ' · следующий' : ''}</strong>
+        <button type="button" onClick={onClose} aria-label="Закрыть"><X size={22} /></button>
+      </div>
+      <div
+        className="slide-viewer-stage"
+        ref={stageRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
+      >
+        <img
+          src={current.mediaUrl}
+          alt={`Слайд ${safeIndex + 1}`}
+          draggable={false}
+          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+        />
+      </div>
+      <div className="slide-viewer-bar">
+        <button type="button" disabled={safeIndex === 0} onClick={() => go(-1)} aria-label="Предыдущий слайд"><ChevronLeft size={24} /></button>
+        <button type="button" disabled={view.scale <= 1} onClick={() => zoomAt(scale => scale / 1.5)} aria-label="Уменьшить"><ZoomOut size={22} /></button>
+        <button type="button" className="primary slide-viewer-show" disabled={safeIndex === liveIndex} onClick={() => onShow(safeIndex)}><Monitor size={18} /> {safeIndex === liveIndex ? 'На ТВ' : 'Показать на ТВ'}</button>
+        <button type="button" disabled={view.scale >= 5} onClick={() => zoomAt(scale => scale * 1.5)} aria-label="Увеличить"><ZoomIn size={22} /></button>
+        <button type="button" disabled={safeIndex === images.length - 1} onClick={() => go(1)} aria-label="Следующий слайд"><ChevronRight size={24} /></button>
+      </div>
+    </div>,
+    document.body
   );
 }
 
@@ -920,6 +1141,7 @@ function PlanItemPreview({ item }) {
 }
 
 function PlanSermonSlides({ item, state, onShowSlide }) {
+  const [viewerIndex, setViewerIndex] = useState(null);
   const images = item.payload?.sermon?.images || [];
   const isLive = state?.mode === 'sermon' && state?.payload?.fromPlanItemId === item.id;
   const currentIndex = isLive ? clampNumber(state.payload?.slideIndex, 0, Math.max(0, images.length - 1), 0) : -1;
@@ -945,6 +1167,10 @@ function PlanSermonSlides({ item, state, onShowSlide }) {
           </button>
         ))}
       </div>
+      <button type="button" className="plan-sermon-open" onClick={() => setViewerIndex(Math.max(0, currentIndex))}><ZoomIn size={17} /> Просмотреть крупно, не меняя ТВ</button>
+      {viewerIndex !== null && (
+        <SlideViewer images={images} startIndex={viewerIndex} liveIndex={currentIndex} onShow={onShowSlide} onClose={() => setViewerIndex(null)} />
+      )}
     </div>
   );
 }
@@ -3439,6 +3665,7 @@ function ScreenApp() {
   const [state, setState] = useState({ mode: 'welcome', payload: { title: 'Добро пожаловать', subtitle: 'Word of God Crossroads Budva' } });
   const mediaRef = useRef(null);
   const [connected, setConnected] = useState(false);
+  const [display, setDisplay] = useState(DEFAULT_DISPLAY);
 
   useEffect(() => {
     api('/api/screen/state').then(setState).catch(() => {});
@@ -3449,6 +3676,7 @@ function ScreenApp() {
       try {
         const data = JSON.parse(event.data);
         if (data.type === 'state') setState(data.state);
+        if (data.type === 'display') setDisplay(data.display);
         if (data.type === 'command') {
           window.dispatchEvent(new CustomEvent('screen-command', { detail: data }));
           handleCommand(data.command, mediaRef.current);
@@ -3471,10 +3699,13 @@ function ScreenApp() {
   }, []);
 
   const payload = state?.payload || {};
+  const adjusted = display.scale !== 100 || display.offsetX !== 0 || display.offsetY !== 0;
+  const stageStyle = adjusted ? { transform: `translate(${display.offsetX}%, ${display.offsetY}%) scale(${display.scale / 100})` } : undefined;
 
   return (
-    <div className="screen-shell">
+    <div className={cx('screen-shell', adjusted && 'adjusted')}>
       <div className="screen-status">{connected ? '● online' : '● offline'} · {state?.mode}</div>
+      <div className="screen-stage" style={stageStyle}>
       {state.mode === 'welcome' && <WelcomeScreen payload={payload} />}
       {state.mode === 'blank' && <BlankScreen payload={payload} />}
       {state.mode === 'song_video' && <SongVideo payload={payload} mediaRef={mediaRef} />}
@@ -3485,13 +3716,14 @@ function ScreenApp() {
       {state.mode === 'announcement' && <AnnouncementScreen payload={payload} />}
       {state.mode === 'wifi' && <WifiScreen payload={payload} />}
       {state.mode === 'external_board' && <ExternalBoardScreen payload={payload} />}
-      {state.mode === 'image' && <ImageScreen payload={payload} />}
-      {state.mode === 'slideshow' && <SlideshowScreen payload={payload} />}
+      {state.mode === 'image' && <ImageScreen payload={payload} showTitle={display.showTitles} />}
+      {state.mode === 'slideshow' && <SlideshowScreen payload={payload} showTitle={display.showTitles} />}
       {state.mode === 'sermon' && <SermonScreen payload={payload} />}
       {state.mode === 'youtube' && <YouTubeScreen payload={payload} />}
       {state.mode === 'youtube_audio' && <YouTubeAudioScreen payload={payload} />}
       {state.mode === 'audio_track' && <AudioTrackScreen payload={payload} mediaRef={mediaRef} />}
       {state.mode === 'message' && <MessageScreen payload={payload} />}
+      </div>
     </div>
   );
 }
@@ -3919,16 +4151,16 @@ function WifiScreen({ payload }) {
 }
 
 
-function ImageScreen({ payload }) {
+function ImageScreen({ payload, showTitle }) {
   return (
     <section className="image-screen">
       <img src={payload.mediaUrl} alt={payload.title || 'Image'} className={cx('screen-image', payload.fit === 'contain' && 'contain')} />
-      {payload.title && <div className="image-caption"><Image size={24} /> {payload.title}</div>}
+      {showTitle && payload.title && <div className="image-caption"><Image size={24} /> {payload.title}</div>}
     </section>
   );
 }
 
-function SlideshowScreen({ payload }) {
+function SlideshowScreen({ payload, showTitle }) {
   const images = payload.images || [];
   const [index, setIndex] = useState(0);
   useEffect(() => { setIndex(0); }, [payload.fromPlanItemId, payload.title, images.length]);
@@ -3943,10 +4175,12 @@ function SlideshowScreen({ payload }) {
   return (
     <section className="image-screen slideshow-screen">
       <img key={current.mediaUrl} src={current.mediaUrl} alt={current.title || 'Slide'} className={cx('screen-image', payload.fit === 'contain' && 'contain')} />
-      <div className="slideshow-caption">
-        <span>{payload.title || 'Слайдшоу'}</span>
-        <span>{index + 1} / {images.length}</span>
-      </div>
+      {showTitle && (
+        <div className="slideshow-caption">
+          <span>{payload.title || 'Слайдшоу'}</span>
+          <span>{index + 1} / {images.length}</span>
+        </div>
+      )}
     </section>
   );
 }
