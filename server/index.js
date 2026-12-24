@@ -816,6 +816,73 @@ function lookupBible(reference, translationIds) {
   return { ok: true, reference: parsed.normalizedReference, parsed, translations: available, blocks };
 }
 
+const MAX_CHAPTERS = 150;
+const MAX_VERSES = 176;
+const MAX_VERSES_ON_SCREEN = 20;
+
+function getChapterVersesCount(slug, chapter, translationIds) {
+  const { verses = {} } = loadBibleData();
+  for (let verse = MAX_VERSES; verse >= 1; verse -= 1) {
+    if (translationIds.some(id => verses[id]?.[`${slug}.${chapter}.${verse}`])) return verse;
+  }
+  return 0;
+}
+
+function getChaptersCount(slug, translationIds) {
+  let chapter = 0;
+  while (chapter < MAX_CHAPTERS && getChapterVersesCount(slug, chapter + 1, translationIds)) chapter += 1;
+  return chapter;
+}
+
+// Translations of the passage on screen; hand-typed passages fall back to the Synodal text.
+function getScreenTranslationIds(payload = {}) {
+  const known = new Set((loadBibleData().translations || []).map(item => item.id));
+  const ids = payload.selectedTranslations?.length
+    ? payload.selectedTranslations
+    : (payload.blocks || []).map(block => block?.translationId);
+  const usable = ids.filter(id => known.has(id));
+  return usable.length ? usable : ['ru_synodal'];
+}
+
+// Turns the page of the Scripture on screen: by step (direction), to a verse, to a
+// chapter, or with another number of verses. Returns the new passage or an error.
+function navigateBible(payload, input = {}) {
+  const parsed = parseBibleReference(payload.reference);
+  if (!parsed) return { error: 'Не удалось распознать место Писания на экране.' };
+  const ids = getScreenTranslationIds(payload);
+  const slug = parsed.book.slug;
+  const count = chapter => getChapterVersesCount(slug, chapter, ids);
+  const step = clampNumber(Math.round(Number(input.step ?? payload.verseStep ?? (parsed.verseEnd - parsed.verseStart + 1))), 1, MAX_VERSES_ON_SCREEN, 1);
+  let chapter = clampNumber(Math.round(Number(input.chapter ?? parsed.chapter)), 1, MAX_CHAPTERS, parsed.chapter);
+  let start = Math.round(Number(input.verseStart ?? (input.chapter === undefined ? parsed.verseStart : 1))) || 1;
+
+  if (Number(input.direction) > 0) {
+    start = parsed.verseEnd + 1;
+    if (start > count(chapter)) {
+      if (!count(chapter + 1)) return { error: 'Это конец книги.' };
+      chapter += 1;
+      start = 1;
+    }
+  } else if (Number(input.direction) < 0) {
+    if (parsed.verseStart > 1) {
+      start = Math.max(1, parsed.verseStart - step);
+    } else {
+      if (chapter <= 1) return { error: 'Это начало книги.' };
+      chapter -= 1;
+      start = Math.max(1, count(chapter) - step + 1);
+    }
+  }
+
+  const last = count(chapter);
+  if (!last) return { error: 'Такой главы нет.' };
+  start = clampNumber(start, 1, last, 1);
+  const end = Math.min(last, start + step - 1);
+  const result = lookupBible(`${parsed.book.ru} ${chapter}:${start}-${end}`, ids);
+  const blocks = result.ok ? result.blocks.filter(block => block.text) : [];
+  if (!blocks.length) return { error: 'Текст для выбранных переводов не найден.' };
+  return { reference: result.reference, blocks, step, ids };
+}
+
 function bibleReferenceFromKey(key) {
   const data = loadBibleData();
   const [slug, chapterRaw, verseRaw] = String(key || '').split('.');
@@ -1453,6 +1520,47 @@ app.get('/api/bible/lookup', (req, res) => {
   const result = lookupBible(reference, translations);
   if (!result.ok) return res.status(400).json(result);
   res.json(result);
+});
+
+app.get('/api/bible/live-chapter', (req, res) => {
+  const { mode, payload = {} } = readStore().screenState || {};
+  const parsed = mode === 'bible' ? parseBibleReference(payload.reference) : null;
+  if (!parsed) return res.status(404).json({ error: 'На ТВ сейчас нет места Писания.' });
+  const ids = getScreenTranslationIds(payload);
+  const verses = loadBibleData().verses?.[ids[0]] || {};
+  const { slug, ru, en } = parsed.book;
+  res.json({
+    book: ru || en,
+    chapter: parsed.chapter,
+    chaptersCount: getChaptersCount(slug, ids),
+    verses: Array.from({ length: getChapterVersesCount(slug, parsed.chapter, ids) }, (_, i) => ({
+      verse: i + 1,
+      text: verses[`${slug}.${parsed.chapter}.${i + 1}`] || ''
+    }))
+  });
+});
+
+app.post('/api/bible/navigate', (req, res) => {
+  const store = readStore();
+  if (store.screenState?.mode !== 'bible') return res.status(400).json({ error: 'На ТВ сейчас нет места Писания.' });
+  const current = store.screenState.payload || {};
+  const next = navigateBible(current, req.body || {});
+  if (next.error) return res.status(400).json({ error: next.error });
+  // The passage no longer matches the plan item, so later edits of that item must not
+  // pull the TV back to it. The plan itself stays unchanged.
+  const { fromPlanItemId, secondaryText, secondaryLanguage, ...rest } = current;
+  const [first] = next.blocks;
+  res.json(updateScreenState('bible', {
+    ...rest,
+    reference: next.reference,
+    blocks: next.blocks,
+    text: next.blocks.map(block => `${block.shortName || block.name}:\n${block.text}`).join('\n\n'),
+    language: first.language || '',
+    translation: first.shortName || first.name || '',
+    primaryTranslation: first.translationId,
+    selectedTranslations: next.ids,
+    verseStep: next.step
+  }));
 });
 
 app.get('/api/bible/search', (req, res) => {
@@ -2703,6 +2811,11 @@ app.post('/api/announcements/:id/add-to-plan', (req, res) => {
   res.status(201).json({ item, servicePlan: store.servicePlan });
 });
 
+function youtubeThumbUrl(url) {
+  const match = String(url || '').match(/(?:youtu\.be\/|v=|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/);
+  return match ? `https://img.youtube.com/vi/${match[1]}/mqdefault.jpg` : '';
+}
+
 app.get('/api/service-plan', (req, res) => {
   const store = readStore();
   const servicePlan = store.servicePlan.map(item => {
@@ -2718,7 +2831,8 @@ app.get('/api/service-plan', (req, res) => {
     }
     if (item.type === 'song') {
       const song = store.songs.find(entry => entry.id === payload.songId) || payload.song;
-      if (song?.mediaUrl && song?.id) preview = { kind: 'image', url: `/api/songs/${song.id}/thumbnail` };
+      if (song?.mediaUrl && song?.id) preview = { kind: 'image', url: `/api/songs/${song.id}/thumbnail`, videoUrl: song.mediaUrl };
+      else if (youtubeThumbUrl(song?.youtubeUrl)) preview = { kind: 'image', url: youtubeThumbUrl(song.youtubeUrl) };
       else if (song?.mediaUrl) preview = { kind: 'video', url: song.mediaUrl };
       else if (song?.title) preview = { kind: 'text', text: song.title };
     }

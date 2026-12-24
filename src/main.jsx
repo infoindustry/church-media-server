@@ -378,6 +378,7 @@ function AdminApp() {
             </div>
             <span>{audioStatus?.updatedAt ? new Date(audioStatus.updatedAt).toLocaleTimeString() : '—'}</span>
           </div>
+          {state?.mode === 'bible' && <LiveBibleControl state={state} action={action} />}
           {state?.mode === 'sermon' && <LiveSermonPreview state={state} plan={plan} action={action} />}
           {liveLyrics && (
             <div className="live-lyrics-control">
@@ -698,6 +699,102 @@ function DisplaySettingsCard({ display }) {
   );
 }
 
+// Reads on through the chapter that is on the TV, without typing verse numbers.
+function LiveBibleControl({ state, action, compact = false }) {
+  const payload = state.payload || {};
+  const [chapterData, setChapterData] = useState(null);
+  const listRef = useRef(null);
+  const match = String(payload.reference || '').match(/^(.+?)\s+(\d+):(\d+)(?:-(\d+))?$/);
+  const chapterKey = match ? `${match[1]} ${match[2]}` : '';
+  const translationKey = (payload.selectedTranslations || []).join(',');
+  const start = Number(match?.[3] || 0);
+  const end = Number(match?.[4] || start);
+  const step = payload.verseStep || end - start + 1;
+  const fontScale = clampFontScale(payload.fontScale ?? 1);
+
+  useEffect(() => {
+    if (!chapterKey) return undefined;
+    let cancelled = false;
+    api('/api/bible/live-chapter')
+      .then(data => { if (!cancelled) setChapterData(data); })
+      .catch(() => { if (!cancelled) setChapterData(null); });
+    return () => { cancelled = true; };
+  }, [chapterKey, translationKey]);
+
+  const data = chapterData && `${chapterData.book} ${chapterData.chapter}` === chapterKey ? chapterData : null;
+
+  // Keep the current verse in view inside the list, without moving the page.
+  useEffect(() => {
+    const list = listRef.current;
+    const active = list?.querySelector('.active');
+    if (active) list.scrollTop += active.getBoundingClientRect().top - list.getBoundingClientRect().top - 8;
+  }, [data, start]);
+
+  if (!match) return null;
+
+  const go = (label, body) => action(label, () => api('/api/bible/navigate', postJson(body)));
+  const setFont = value => action('Размер текста изменён', () => api('/api/bible/font-scale', postJson({ fontScale: clampFontScale(value) })));
+  const lastVerse = data?.verses.length || 0;
+  const nextVerses = data ? data.verses.slice(end, end + step) : [];
+  const atBookStart = Number(match[2]) === 1 && start === 1;
+  const atBookEnd = Boolean(data) && end >= lastVerse && data.chapter >= data.chaptersCount;
+
+  return (
+    <div className="live-lyrics-control live-bible">
+      <div className="live-lyrics-head">
+        <div>
+          <div className="eyebrow">Чтение по главе</div>
+          <h3>{payload.reference}</h3>
+        </div>
+      </div>
+      <div className="live-bible-nav">
+        <button disabled={atBookStart} onClick={() => go('Стихи: назад', { direction: -1 })}><SkipBack size={20} /> Назад</button>
+        <button className="primary" disabled={atBookEnd} onClick={() => go('Стихи: дальше', { direction: 1 })}>Дальше <SkipForward size={20} /></button>
+      </div>
+      {!compact && <div className="live-bible-options">
+        <div><span>Стихов на ТВ</span>
+          <button disabled={step <= 1} onClick={() => go('Стихов меньше', { step: step - 1 })} aria-label="Меньше стихов">−</button>
+          <strong>{step}</strong>
+          <button disabled={step >= 20} onClick={() => go('Стихов больше', { step: step + 1 })} aria-label="Больше стихов">+</button>
+        </div>
+        <div><span>Текст</span>
+          <button disabled={fontScale <= 0.5} onClick={() => setFont(fontScale - 0.1)} aria-label="Текст меньше">A−</button>
+          <strong>{Math.round(fontScale * 100)}%</strong>
+          <button disabled={fontScale >= 2.5} onClick={() => setFont(fontScale + 0.1)} aria-label="Текст больше">A+</button>
+        </div>
+        {data && (
+          <label><span>Глава</span>
+            <select value={data.chapter} onChange={e => go(`Глава ${e.target.value}`, { chapter: Number(e.target.value) })}>
+              {Array.from({ length: data.chaptersCount }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
+            </select>
+          </label>
+        )}
+      </div>}
+      {data && (
+        <>
+          <div className="live-bible-next">
+            <div>
+              <strong>Дальше: </strong>
+              {nextVerses.length
+                ? nextVerses.map(item => `${item.verse}. ${item.text}`).join(' ')
+                : (atBookEnd ? 'конец книги' : `глава ${data.chapter + 1}`)}
+            </div>
+          </div>
+          {!compact && <p className="hint">Нажми на любой стих, чтобы показать с него.</p>}
+          {!compact && <div className="lyrics-all" ref={listRef}>
+            {data.verses.map(item => (
+              <button key={item.verse} className={cx(item.verse >= start && item.verse <= end && 'active')} onClick={() => go(`Со стиха ${item.verse}`, { verseStart: item.verse })}>
+                <span>{item.verse}</span>
+                <p>{item.text}</p>
+              </button>
+            ))}
+          </div>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function LiveSermonPreview({ state, plan, action }) {
   const [viewerIndex, setViewerIndex] = useState(null);
   const images = state.payload?.images || [];
@@ -859,6 +956,16 @@ function SlideViewer({ images, startIndex, liveIndex, onShow, onClose }) {
 function ServicePlanPanel({ plan, state, refreshPlan, action }) {
   const [editMode, setEditMode] = useState(false);
   const [draggedItemId, setDraggedItemId] = useState('');
+  const [openId, setOpenId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [view, setView] = useState(() => {
+    try { return localStorage.getItem('planView') === 'compact' ? 'compact' : 'detailed'; } catch { return 'detailed'; }
+  });
+  const itemRefs = useRef(new Map());
+  const items = plan.servicePlan || [];
+  const activeIndex = plan.activePlanIndex;
+  const activeItem = items[activeIndex];
   const planTemplates = [
     {
       id: 'sunday',
@@ -906,8 +1013,40 @@ function ServicePlanPanel({ plan, state, refreshPlan, action }) {
     }
   ];
 
-  async function remove(id) {
-    await api(`/api/service-plan/items/${id}`, { method: 'DELETE' });
+  function changeView(next) {
+    setView(next);
+    try { localStorage.setItem('planView', next); } catch {}
+    // Row heights change, so bring the current item back into view.
+    if (activeItem) requestAnimationFrame(() => scrollToItem(activeItem.id, 'auto'));
+  }
+
+  function scrollToItem(id, behavior = 'smooth') {
+    itemRefs.current.get(id)?.scrollIntoView({ block: 'center', behavior });
+  }
+
+  // Follow the service: open the current item and bring it into view.
+  const activeId = activeItem?.id || '';
+  const firstScroll = useRef(true);
+  useEffect(() => {
+    if (!activeId) return;
+    setOpenId(activeId);
+    const behavior = firstScroll.current ? 'auto' : 'smooth';
+    firstScroll.current = false;
+    requestAnimationFrame(() => scrollToItem(activeId, behavior));
+  }, [activeId]);
+
+  // One tap is one step: ignore extra taps until the TV has switched.
+  async function step(label, path) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try { await action(label, () => api(path, { method: 'POST' })); }
+    finally { busyRef.current = false; setBusy(false); }
+  }
+
+  async function remove(item) {
+    if (!confirm(`Убрать «${item.title}» из плана?`)) return;
+    await api(`/api/service-plan/items/${item.id}`, { method: 'DELETE' });
     await refreshPlan();
   }
   async function move(id, direction) {
@@ -955,84 +1094,167 @@ function ServicePlanPanel({ plan, state, refreshPlan, action }) {
     });
     await refreshPlan();
   }
+
+  const sermonLive = activeItem?.type === 'sermon' && state?.mode === 'sermon' && state?.payload?.fromPlanItemId === activeItem.id;
+  const slidesCount = sermonLive ? state.payload.images?.length || 0 : 0;
+  const slideIndex = sermonLive ? clampNumber(state.payload.slideIndex, 0, Math.max(0, slidesCount - 1), 0) : 0;
+  const hasNextSlide = slideIndex < slidesCount - 1;
+  const nextItem = items[activeIndex + 1];
+  const nextLabel = hasNextSlide ? `слайд ${slideIndex + 2} из ${slidesCount}` : nextItem?.title;
+
   return (
-    <section className="grid two">
+    <section className="plan-panel">
       <div className="card">
         <div className="card-title-row">
-          <div><h2>План служения</h2><p>Заранее собери порядок. Проповедь добавляется одним пунктом со всеми слайдами.</p></div>
-          <div className="plan-head-actions">
-            <button className={cx('icon-btn', editMode && 'primary')} onClick={() => setEditMode(v => !v)} title={editMode ? 'Заблокировать план (скрыть удаление)' : 'Редактировать план (показать удаление)'}>
-              {editMode ? <Unlock size={17} /> : <Lock size={17} />} {editMode ? 'Редактирование' : 'Редактировать план'}
-            </button>
-            {editMode && <button className="danger" onClick={clear}><Trash2 size={17} /> Очистить</button>}
-          </div>
+          <h2>План служения · {items.length}</h2>
+          <button className={cx(editMode && 'primary')} aria-pressed={editMode} onClick={() => setEditMode(v => !v)}>
+            {editMode ? <Unlock size={17} /> : <Lock size={17} />} {editMode ? 'Готово' : 'Изменить'}
+          </button>
         </div>
-        <div className="stack">
-          <button className="big-action" onClick={() => action('Следующий пункт', () => api('/api/service-plan/next', { method: 'POST' }))}><SkipForward /> Показать следующий пункт</button>
-          <button className="big-action" onClick={() => action('Предыдущий пункт', () => api('/api/service-plan/previous', { method: 'POST' }))}><SkipBack /> Показать предыдущий пункт</button>
-          <button className="big-action" onClick={addBlank}><Moon /> Добавить blank в план</button>
-        </div>
-        <div className="template-actions">
-          <h3>Шаблоны плана</h3>
-          <div className="template-grid">
-            {planTemplates.map(template => (
-              <div className="template-item" key={template.id}>
-                <strong>{template.label}</strong>
-                <div>
-                  <button onClick={() => addTemplate(template, false)}><ListPlus size={16} /> Добавить</button>
-                  <button className="danger" onClick={() => addTemplate(template, true)}><ClipboardList size={16} /> Новый</button>
+
+        {(editMode || items.length === 0) && (
+          <details className="plan-tools" open={items.length === 0}>
+            <summary>Добавить и шаблоны</summary>
+            <div className="button-row">
+              <button onClick={addBlank}><Moon size={17} /> Добавить чёрный экран</button>
+              {items.length > 0 && <button className="danger" onClick={clear}><Trash2 size={17} /> Очистить план</button>}
+            </div>
+            <div className="template-grid">
+              {planTemplates.map(template => (
+                <div className="template-item" key={template.id}>
+                  <strong>{template.label}</strong>
+                  <div>
+                    <button onClick={() => addTemplate(template, false)}><ListPlus size={16} /> Добавить</button>
+                    <button className="danger" onClick={() => addTemplate(template, true)}><ClipboardList size={16} /> Новый план</button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          </details>
+        )}
+
+        {items.length === 0 && <p>План пустой. Добавляй песни из каталога или Писание/QR из соответствующих разделов.</p>}
+        {items.length > 0 && (
+          <div className="plan-view-toggle" role="group" aria-label="Вид плана">
+            <button aria-pressed={view === 'compact'} className={cx(view === 'compact' && 'active')} onClick={() => changeView('compact')}>Кратко</button>
+            <button aria-pressed={view === 'detailed'} className={cx(view === 'detailed' && 'active')} onClick={() => changeView('detailed')}>Подробно</button>
           </div>
+        )}
+        <div className={cx('plan-list', view)}>
+          {items.map((item, index) => {
+            const isActive = index === activeIndex;
+            const isOpen = openId === item.id;
+            const text = item.preview?.kind === 'text' ? item.preview.text : '';
+            return (
+              <article
+                className={cx('plan-row', isActive && 'active', draggedItemId === item.id && 'dragging')}
+                key={item.id}
+                ref={node => { if (node) itemRefs.current.set(item.id, node); else itemRefs.current.delete(item.id); }}
+                draggable={editMode}
+                onDragStart={() => setDraggedItemId(item.id)}
+                onDragEnd={() => setDraggedItemId('')}
+                onDragOver={event => { if (editMode) event.preventDefault(); }}
+                onDrop={event => { event.preventDefault(); moveTo(draggedItemId, index); }}
+              >
+                <div className="plan-row-main">
+                  <button type="button" className="plan-row-info" aria-expanded={isOpen} onClick={() => setOpenId(isOpen ? '' : item.id)}>
+                    <PlanItemThumb item={item} />
+                    <span className="plan-row-copy">
+                      <strong>{index + 1}. {item.title}</strong>
+                      <small>{isActive && <b>Сейчас · </b>}{typeLabel(item.type)}{item.preview?.count ? ` · ${item.preview.count} слайдов` : ''}</small>
+                      {view === 'detailed' && text && text !== item.title && <span className={cx('plan-row-text', item.type === 'bible' && 'bible')}>{text}</span>}
+                    </span>
+                  </button>
+                  {!editMode && (
+                    <button className={cx('plan-row-show', isActive && 'current')} disabled={busy} onClick={() => step('Пункт показан', `/api/service-plan/items/${item.id}/show`)} aria-label={`Показать на ТВ: ${item.title}`}><Monitor size={18} /> ТВ</button>
+                  )}
+                </div>
+                {editMode && (
+                  <div className="plan-row-edit">
+                    <button className="icon-btn" disabled={index === 0} onClick={() => move(item.id, 'up')} aria-label="Поднять"><ArrowUp size={19} /></button>
+                    <button className="icon-btn" disabled={index === items.length - 1} onClick={() => move(item.id, 'down')} aria-label="Опустить"><ArrowDown size={19} /></button>
+                    <label>Место
+                      <select value={index} onChange={event => moveTo(item.id, Number(event.target.value))}>
+                        {items.map((other, position) => <option key={other.id} value={position}>{position + 1}</option>)}
+                      </select>
+                    </label>
+                    <button className="icon-btn danger" onClick={() => remove(item)} aria-label={`Убрать из плана: ${item.title}`}><Trash2 size={18} /></button>
+                  </div>
+                )}
+                {isOpen && !editMode && (
+                  <div className="plan-row-details">
+                    {isActive && item.type === 'bible' && state?.mode === 'bible' && <LiveBibleControl state={state} action={action} compact />}
+                    {item.type === 'sermon' && (
+                      <PlanSermonSlides
+                        item={item}
+                        state={state}
+                        onShowSlide={slide => action(`Слайд ${slide + 1} показан`, () => showSermonSlide(item, slide))}
+                      />
+                    )}
+                    {item.type === 'bible' && (
+                      <PlanBibleControls
+                        item={item}
+                        live={state?.mode === 'bible' && state?.payload?.fromPlanItemId === item.id}
+                        onUpdate={patch => updateBibleItem(item, patch)}
+                      />
+                    )}
+                    {item.type !== 'sermon' && item.type !== 'bible' && item.preview && <PlanItemPreview item={item} />}
+                  </div>
+                )}
+              </article>
+            );
+          })}
         </div>
       </div>
-      <div className="card">
-        <h2>Пункты</h2>
-        <div className="song-list">
-          {plan.servicePlan?.length === 0 && <p>План пустой. Добавляй песни из каталога или Писание/QR из соответствующих разделов.</p>}
-          {plan.servicePlan?.map((item, index) => (
-            <article
-              className={cx('song-item', 'plan-item-card', index === plan.activePlanIndex && 'active-plan-item', draggedItemId === item.id && 'dragging')}
-              key={item.id}
-              draggable={editMode}
-              onDragStart={() => setDraggedItemId(item.id)}
-              onDragEnd={() => setDraggedItemId('')}
-              onDragOver={event => { if (editMode) event.preventDefault(); }}
-              onDrop={event => { event.preventDefault(); moveTo(draggedItemId, index); }}
-            >
-              <PlanItemPreview item={item} />
-              <div className="plan-item-copy">
-                <h3>{index + 1}. {item.title}</h3>
-                <p>{typeLabel(item.type)} {item.preview?.count ? `· ${item.preview.count} слайдов` : ''} {index === plan.activePlanIndex ? '· сейчас на плане' : ''}</p>
-                <span className="badge ok">{typeLabel(item.type)}</span>
-                {item.type === 'sermon' && (
-                  <PlanSermonSlides
-                    item={item}
-                    state={state}
-                    onShowSlide={slideIndex => action(`Слайд ${slideIndex + 1} показан`, () => showSermonSlide(item, slideIndex))}
-                  />
-                )}
-                {item.type === 'bible' && (
-                  <PlanBibleControls
-                    item={item}
-                    live={state?.mode === 'bible' && state?.payload?.fromPlanItemId === item.id}
-                    onUpdate={patch => updateBibleItem(item, patch)}
-                  />
-                )}
-              </div>
-              <div className="song-actions wrap-actions">
-                <button className="primary" onClick={() => action('Пункт показан', () => api(`/api/service-plan/items/${item.id}/show`, { method: 'POST' }))}><Monitor size={17} /> На ТВ</button>
-                <button className="icon-btn" disabled={index === 0} onClick={() => move(item.id, 'up')} title="Поднять"><ArrowUp size={17} /></button>
-                <button className="icon-btn" disabled={index === plan.servicePlan.length - 1} onClick={() => move(item.id, 'down')} title="Опустить"><ArrowDown size={17} /></button>
-                {editMode && <button className="icon-btn danger" onClick={() => remove(item.id)}><Trash2 size={17} /></button>}
-              </div>
-            </article>
-          ))}
+
+      {items.length > 0 && !editMode && (
+        <div className="plan-dock">
+          <button disabled={busy || (activeIndex <= 0 && slideIndex === 0)} onClick={() => step('Назад по плану', '/api/service-plan/previous')} aria-label="Назад по плану"><SkipBack size={22} /></button>
+          <button type="button" className="plan-dock-info" onClick={() => activeItem && scrollToItem(activeItem.id)}>
+            <strong>{activeItem ? `${activeIndex + 1}/${items.length} · ${activeItem.title}` : 'План ещё не начат'}</strong>
+            <small>{nextLabel ? `Дальше: ${nextLabel}` : 'Это последний пункт'}</small>
+          </button>
+          <button className="primary" disabled={busy || !nextLabel} onClick={() => step(hasNextSlide ? 'Следующий слайд' : 'Следующий пункт', '/api/service-plan/next')} aria-label={hasNextSlide ? 'Следующий слайд' : 'Следующий пункт'}><SkipForward size={24} /></button>
         </div>
-      </div>
+      )}
     </section>
   );
+}
+
+const PLAN_ICONS = {
+  welcome: Home, song: Music, audio: Headphones, youtube: Video, bible: BookOpen, translation_qr: QrCode, translation_caption: Radio,
+  announcement: Megaphone, wifi: Wifi, external_board: ExternalLink, image: Image, slideshow: Images, sermon: BookOpen, blank: Moon
+};
+
+// A small picture of what the TV will show, so an item can be recognised at a glance.
+function PlanItemThumb({ item }) {
+  const [failed, setFailed] = useState(0);
+  const payload = item.payload || {};
+  const preview = item.preview || {};
+  const url = preview.kind === 'image' ? preview.url : payload.imageUrl;
+  // Without ffmpeg on the server there is no song thumbnail: show a frame of the video itself.
+  const videoUrl = preview.videoUrl || (preview.kind === 'video' ? preview.url : '');
+
+  if (url && failed === 0) {
+    return <img className="plan-row-thumb" src={url} alt="" loading="lazy" onError={() => setFailed(1)} />;
+  }
+  if (videoUrl && failed < 2) {
+    return <video className="plan-row-thumb" src={`${videoUrl}#t=3`} muted playsInline preload="metadata" onError={() => setFailed(2)} />;
+  }
+  if (payload.qrDataUrl && item.type !== 'announcement') {
+    return <img className="plan-row-thumb qr" src={payload.qrDataUrl} alt="" />;
+  }
+  const text = preview.kind === 'text' ? preview.text : (payload.subtitle || '');
+  if (item.type !== 'song' && text) {
+    return (
+      <span className={cx('plan-row-thumb', 'mini-slide', item.type === 'bible' && 'bible')} aria-hidden="true">
+        <b>{payload.reference || payload.title || item.title}</b>
+        <span>{text}</span>
+      </span>
+    );
+  }
+  const Icon = PLAN_ICONS[item.type] || ClipboardList;
+  return <span className={cx('plan-row-thumb', item.type === 'blank' && 'blank')}><Icon size={24} /></span>;
 }
 
 function PlanBibleControls({ item, live, onUpdate }) {
@@ -1214,6 +1436,7 @@ function SongsPanel({ action, refreshPlan }) {
   const [sortMode, setSortMode] = useState('title');
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState([]);
+  const [editMode, setEditMode] = useState(false);
   const [form, setForm] = useState({ title: '', language: 'ru', category: 'Поклонение', tags: '', youtubeUrl: '' });
   const [guest, setGuest] = useState({ title: '', youtubeUrl: '', language: 'guest', category: 'Гости / YouTube', audioOnly: true });
   const [file, setFile] = useState(null);
@@ -1315,14 +1538,15 @@ function SongsPanel({ action, refreshPlan }) {
 
   async function addSelectedToPlan(clearBefore = false) {
     if (!selected.length) return alert('Выбери песни галочками');
+    if (clearBefore && !confirm('Текущий план служения будет очищен. Собрать новый из выбранных песен?')) return;
     await api('/api/service-plan/add-songs-bulk', postJson({ songIds: selected, clearBefore }));
     setSelected([]);
     await refreshPlan();
   }
 
-  async function remove(id) {
-    if (!confirm('Удалить песню из каталога? Файл на диске не удаляется.')) return;
-    await api(`/api/songs/${id}`, { method: 'DELETE' });
+  async function remove(song) {
+    if (!confirm(`Удалить песню «${song.title}» из каталога и из плана? Файл на диске не удаляется.`)) return;
+    await api(`/api/songs/${song.id}`, { method: 'DELETE' });
     await load();
     await refreshPlan();
   }
@@ -1454,9 +1678,12 @@ function SongsPanel({ action, refreshPlan }) {
 
       <div className="card">
         <div className="card-title-row">
-          <h2>Каталог песен</h2>
-          <span>{loading ? '...' : filteredSongs.length}</span>
+          <h2>Каталог песен · {loading ? '...' : filteredSongs.length}</h2>
+          <button className={cx(editMode && 'primary')} aria-pressed={editMode} onClick={() => setEditMode(v => !v)}>
+            {editMode ? <Unlock size={17} /> : <Lock size={17} />} {editMode ? 'Готово' : 'Изменить'}
+          </button>
         </div>
+        {editMode && <p className="edit-warning">Сейчас песни можно удалять. Когда закончишь, нажми «Готово».</p>}
         <div className="song-list">
           {filteredSongs.map(song => (
             <article className={cx('song-item', selected.includes(song.id) && 'selected-item')} key={song.id}>
@@ -1473,7 +1700,7 @@ function SongsPanel({ action, refreshPlan }) {
                 <button className="primary" onClick={() => action('Песня показана', () => api(`/api/songs/${song.id}/show`, { method: 'POST' }))}><Video size={17} /> На ТВ</button>
                 <button onClick={() => action('Песня добавлена в план', () => api(`/api/songs/${song.id}/add-to-plan`, { method: 'POST' }))}><ListPlus size={17} /> В план</button>
                 <button className={cx('icon-btn', song.favorite && 'favorite-on')} onClick={() => action(song.favorite ? 'Убрано из избранного' : 'Добавлено в избранное', () => toggleFavorite(song))}><Star size={17} /></button>
-                <button className="icon-btn danger" onClick={() => remove(song.id)}><Trash2 size={17} /></button>
+                {editMode && <button className="icon-btn danger" onClick={() => remove(song)} aria-label={`Удалить: ${song.title}`}><Trash2 size={17} /></button>}
               </div>
             </article>
           ))}
